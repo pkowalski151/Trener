@@ -1,0 +1,386 @@
+<!doctype html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Trener">
+<link rel="apple-touch-icon" href="icon.png">
+<link rel="icon" href="icon.png">
+<title>Mój trener biegowy</title>
+<style>
+:root{--bg:#f4f5f7;--card:#fff;--tx:#15171a;--mut:#69707a;--line:#e4e6ea;--ac:#0a7d5a;--warn:#b45309}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1113;--card:#1a1d21;--tx:#eef0f2;--mut:#9aa2ac;--line:#2c3137;--ac:#35c493;--warn:#f0a54a}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font:16px/1.45 system-ui,sans-serif}
+main{max-width:640px;margin:auto;padding:16px 16px 90px}
+h1{font-size:22px;margin:4px 0 12px}h2{font-size:17px;margin:0 0 8px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:12px}
+.mut{color:var(--mut);font-size:14px}.warn{color:var(--warn)}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}.grid .card{margin:0}
+.big{font-size:24px;font-weight:700}
+button,input,select{font:inherit;border-radius:10px;border:1px solid var(--line);padding:10px;background:var(--card);color:var(--tx);width:100%}
+button{cursor:pointer;margin-top:8px}button.p{background:var(--ac);border-color:var(--ac);color:#fff;font-weight:600}
+label{display:block;margin-top:8px;font-size:14px;color:var(--mut)}
+nav{position:fixed;bottom:0;left:0;right:0;background:var(--card);border-top:1px solid var(--line);display:flex;padding:4px 4px calc(4px + env(safe-area-inset-bottom))}
+nav button{border:0;margin:0;color:var(--mut);font-size:14px}nav button.on{color:var(--ac);font-weight:700}
+.row{display:flex;justify-content:space-between;gap:10px;padding:8px 0;border-top:1px solid var(--line)}
+.bars{display:flex;align-items:flex-end;gap:5px;height:130px}
+.bars div{flex:1;text-align:center;font-size:11px;color:var(--mut)}
+.bars i{display:block;background:var(--ac);border-radius:4px 4px 0 0}
+</style>
+</head>
+<body>
+<main id="app"></main>
+<nav id="nav"></nav>
+<script>
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const store={get(k,d){try{return JSON.parse(localStorage.getItem(k))??d}catch(e){return d}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}};
+const iso=d=>d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+const day=s=>new Date(s.slice(0,10)+'T12:00:00');
+const add=(d,n)=>{const x=new Date(d);x.setDate(x.getDate()+n);return x};
+const monday=d=>add(d,-((d.getDay()+6)%7));
+const today=()=>day(iso(new Date()));
+const pace=s=>{s=Math.round(s);return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')};
+const dur=s=>{s=Math.round(s);const h=Math.floor(s/3600),m=Math.floor(s%3600/60);return (h?h+':'+String(m).padStart(2,'0'):m)+':'+String(s%60).padStart(2,'0')};
+const sum=(a,f)=>a.reduce((t,x)=>t+(f(x)||0),0);
+const avg=a=>a.length?sum(a,x=>x)/a.length:null;
+const fmtDay=s=>day(s).toLocaleDateString('pl-PL',{weekday:'short',day:'numeric',month:'short'});
+
+let cfg={key:'',dist:21.0975,date:'',target:'1:59:00',days:3,long:6,hrmax:'',test:'',city:'',hour:18,lat:'',lon:'',about:'',chaturl:'',...store.get('cfg',{})};
+let health=store.get('health',{st:'ok'}),place=store.get('place',{}),wx={};
+let data=store.get('data',{acts:[],well:[],at:''});
+let plan=store.get('plan',null);
+let tab='today',msg='',demo=false,feel=store.get('feel',{}),splits=store.get('splits',{}),drafts={};
+
+async function api(path,opt={}){
+  const r=await fetch('https://intervals.icu/api/v1/athlete/0/'+path,{...opt,headers:{Authorization:'Basic '+btoa('API_KEY:'+cfg.key),'Content-Type':'application/json'}});
+  if(!r.ok)throw new Error(r.status===401||r.status===403?'Błędny klucz API':'Błąd serwera '+r.status);
+  return r.json();
+}
+async function sync(){
+  if(!cfg.key||demo)return;
+  msg='Pobieram treningi…';render();
+  try{
+    const q='?oldest='+iso(add(today(),-180))+'&newest='+iso(today());
+    const [a,w]=await Promise.all([api('activities'+q),api('wellness'+q)]);
+    data={acts:a,well:w,at:new Date().toISOString()};store.set('data',data);
+    if(runs().length&&(!plan||today()-day(plan.weeks[0]?.mon||iso(today()))>=28*864e5))makePlan();
+    msg='';loadSplits();
+  }catch(e){msg='Nie udało się pobrać: '+e.message}
+  render();
+}
+const runs=()=>data.acts.filter(a=>/Run/.test(a.type||'')&&a.distance>500&&a.moving_time>0).sort((a,b)=>b.start_date_local.localeCompare(a.start_date_local));
+const km=a=>a.distance/1000;
+const since=n=>runs().filter(a=>day(a.start_date_local)>add(today(),-n));
+
+function parseTime(t){const p=String(t).split(':').map(Number);if(p.some(isNaN)||p.length<2)return 0;return p.reduce((s,x)=>s*60+x,0)}
+const riegel=(t,d1,d2)=>t*Math.pow(d2/d1,1.06);
+/* Forma = przewidywane tempo na 5 km (s/km) */
+function fitness(){
+  const test=parseTime(cfg.test);
+  if(test)return {p5:test/5,src:'z Twojego sprawdzianu na 5 km'};
+  const c=since(90).filter(a=>km(a)>=3);
+  if(!c.length)return {p5:360,src:'wartość domyślna (brak danych)'};
+  const best=Math.min(...c.map(a=>riegel(a.moving_time,km(a),5)/5));
+  const med=c.map(a=>a.moving_time/km(a)).sort((a,b)=>a-b)[Math.floor(c.length/2)];
+  return {p5:Math.min(best,med-40),src:'szacunek z biegów z 90 dni (dokładniej po sprawdzianie na 5 km)'};
+}
+function paces(){
+  const p=fitness().p5,t=parseTime(cfg.target);
+  return {easy:[p+60,p+100],tempo:[p+18,p+30],int:[p-3,p+7],race:t?t/cfg.dist:null};
+}
+const pr=a=>pace(a[0])+'–'+pace(a[1]);
+const icu=a=>pace(a[0])+'-'+pace(a[1])+'/km Pace';
+
+function makePlan(){
+  const P=paces(),now=today();
+  let start=monday(now);if(now.getDay()===0)start=add(start,7);
+  const race=cfg.date?day(cfg.date):null;
+  let weeks=12;
+  if(race&&race>=start)weeks=Math.floor((monday(race)-start)/6048e5+.5)+1;
+  const skipped=Math.max(0,weeks-20);weeks=Math.min(weeks,20);
+  const base=sum(since(28),km)/4;
+  const startKm=Math.max(base,cfg.days*3.5);
+  const d=+cfg.dist,cap=d>30?65:d>15?48:d>7?42:35,longCap=d>30?30:d>15?19:d>7?14:11;
+  const peak=Math.max(startKm,Math.min(cap,startKm*1.8));
+  const taper=race&&!skipped?(d>15?2:1):0;
+  let vol=startKm;const out=[];
+  const offsets={3:[1,3],4:[0,2,4],5:[0,1,3,4]}[cfg.days];
+  for(let w=0;w<weeks;w++){
+    const isTaper=w>=weeks-taper,down=!isTaper&&w%4===3;
+    if(w&&!down&&!isTaper)vol=Math.min(peak,vol*1.08);
+    const wk=isTaper?vol*(weeks-w===1?.45:.7):down?vol*.75:vol;
+    const mon=add(start,w*7),S=[];
+    const longKm=Math.min(longCap,Math.max(4,wk*(cfg.days==3?.42:.34)));
+    const longDay=+cfg.long;
+    const used=offsets.map(o=>(longDay+1+o)%7).sort((a,b)=>a-b);
+    const rest=Math.max(3,(wk-longKm)/used.length);
+    const quality=!(base<15&&w<3)&&!down;
+    used.forEach((u,i)=>{
+      const date=iso(add(mon,u)),k=Math.round(rest*2)/2;
+      if(i===0&&quality){
+        const main=Math.max(2,Math.round((k-3)*2)/2);
+        if(w%2===0)S.push({date,name:'Tempo',km:main+3,info:`1,5 km luźno, ${main} km w tempie ${pr(P.tempo)}/km, 1,5 km luźno`,steps:`- 1.5km ${icu(P.easy)}\n\n- ${main}km ${icu(P.tempo)}\n\n- 1.5km ${icu(P.easy)}`});
+        else{const n=Math.min(6,Math.max(3,Math.round(main)));S.push({date,name:'Interwały',km:3+n*1.0,info:`1,5 km luźno, ${n} × 800 m po ${pr(P.int)}/km (przerwa 2 min truchtu), 1,5 km luźno`,steps:`- 1.5km ${icu(P.easy)}\n\n${n}x\n- 800mtr ${icu(P.int)}\n- 2m ${icu([P.easy[1],P.easy[1]+40])}\n\n- 1.5km ${icu(P.easy)}`})}
+      }else S.push({date,name:'Spokojny bieg',km:k,info:`${k} km po ${pr(P.easy)}/km, możesz swobodnie rozmawiać`,steps:`- ${k}km ${icu(P.easy)}`});
+    });
+    const lk=Math.round(longKm*2)/2;
+    S.push({date:iso(add(mon,longDay)),name:'Długie wybieganie',km:lk,info:`${lk} km po ${pr(P.easy)}/km`,steps:`- ${lk}km ${icu(P.easy)}`});
+    let list=S.filter(s=>day(s.date)>=now);
+    if(race){
+      list=list.filter(s=>day(s.date)<add(race,-1));
+      if(race>=mon&&race<add(mon,7))list.push({date:cfg.date,name:'START',km:d,info:'Zawody. Pierwsze kilometry spokojnie.'+(P.race?' Cel: '+pace(P.race)+'/km':''),steps:''});
+    }
+    list.sort((a,b)=>a.date.localeCompare(b.date));
+    out.push({mon:iso(mon),label:isTaper?'wyciszenie':down?'lżejszy tydzień':'budowanie',s:list});
+  }
+  plan={weeks:out,skipped};store.set('plan',plan);
+}
+
+function readiness(){
+  const notes=[],a=sum(since(7),a=>a.icu_training_load),c=sum(since(28),a=>a.icu_training_load)/4;
+  if(c>30&&a>c*1.4)notes.push('Obciążenie z 7 dni jest wyraźnie wyższe niż zwykle.');
+  const w=data.well.slice().sort((a,b)=>a.id.localeCompare(b.id));
+  for(const [f,name,bad] of [['restingHR','Tętno spoczynkowe podwyższone.',(n,b)=>n>b+4],['hrv','HRV poniżej Twojej normy.',(n,b)=>n<b*.9],['sleepSecs','Mało snu w ostatnich dniach.',(n,b)=>n<Math.min(b*.85,23400)]]){
+    const now=avg(w.filter(x=>day(x.id)>add(today(),-3)&&x[f]).map(x=>x[f]));
+    const base=avg(w.filter(x=>day(x.id)>add(today(),-35)&&day(x.id)<=add(today(),-3)&&x[f]).map(x=>x[f]));
+    if(now&&base&&bad(now,base))notes.push(name);
+  }
+  return notes;
+}
+async function weather(){
+  if(cfg.lat==='')return;
+  try{
+    const r=await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${cfg.lat}&longitude=${cfg.lon}&hourly=temperature_2m,precipitation,snowfall,wind_gusts_10m&timezone=auto&forecast_days=8`);
+    const h=(await r.json()).hourly;wx={};
+    h.time.forEach((t,i)=>{if(+t.slice(11,13)!==+cfg.hour)return;const T=h.temperature_2m[i],bad=[];
+      if(T<0)bad.push('mróz');if(h.snowfall[i]>0)bad.push('śnieg');else if(h.precipitation[i]>=.5)bad.push('deszcz');if(h.wind_gusts_10m[i]>=50)bad.push('silny wiatr');
+      wx[t.slice(0,10)]={T:Math.round(T),bad}});
+    render();
+  }catch(e){msg='Nie udało się pobrać pogody.';render()}
+}
+/* najdłuższa przerwa w bieganiu z ostatnich 2 tygodni */
+function gap(){
+  let g=0,prev=today();
+  for(const a of runs()){const d=day(a.start_date_local);g=Math.max(g,Math.round((prev-d)/864e5));if(d<=add(today(),-14))break;prev=d}
+  return g;
+}
+const half=k=>Math.max(2,Math.round(k*2)/2);
+const inWindow=s=>day(s.date)>=today()&&day(s.date)<add(today(),8);
+const indoors=d=>(place[d]||(wx[d]?.bad.length?'in':'out'))==='in';
+function easy(s,km,why){const P=paces();return {...s,name:'Spokojny bieg',km,why,info:`${km} km po ${pr(P.easy)}/km`,steps:`- ${km}km ${icu(P.easy)}`}}
+function adapt(s){
+  if(!inWindow(s))return s;
+  if(health.st==='sick')return {...s,name:'Odpoczynek',km:0,steps:'',off:true,info:s.name==='START'?'Choroba: nie startuj.':'Choroba: bez biegania, także na bieżni.'};
+  if(s.name==='START')return health.st==='cold'||health.until>iso(today())?{...s,why:'Jesteś w trakcie lub tuż po infekcji: nie startuj bez zgody lekarza.'}:s;
+  const hard=s.name==='Tempo'||s.name==='Interwały',g=gap();
+  let v=s;
+  if(health.st==='cold')v=easy(s,half(Math.min(s.km,4)),'Przeziębienie: tylko lekko i tylko bez gorączki. Wolne też jest dobre.');
+  else if(health.until&&s.date<health.until)v=easy(s,half(s.km*.6),'Powrót po chorobie: krócej i spokojnie.');
+  else if(g>=14)v=easy(s,half(s.km*.6),`Przerwa ${g} dni: wracamy ostrożnie.`);
+  else if(g>=7)v=easy(s,half(s.km*.8),`Przerwa ${g} dni: bez mocnych akcentów.`);
+  else if(hard&&s.date===iso(today())&&readiness().length)v=easy(s,half(s.km*.8),'Sygnały zmęczenia: dziś spokojnie.');
+  return indoors(v.date)?treadmill(v):v;
+}
+/* bieżnia: max 12 km/h (5:00/km), stałe nachylenie 0% */
+function treadmill(s){
+  const sec=t=>t.split(':').reduce((a,x)=>a*60+ +x,0);
+  let {km,steps}=s,why=s.why||'';
+  const one=steps.match(/^- [\d.]+km (\d+:\d+)-(\d+:\d+)\/km Pace$/);
+  if(one){const max=half(4500/((sec(one[1])+sec(one[2]))/2));if(km>max){km=max;steps=`- ${km}km ${one[1]}-${one[2]}/km Pace`;why+=' Skrócone do ok. 75 min na bieżni.'}}
+  let capped=false;
+  steps=steps.replace(/(\d+:\d+)-(\d+:\d+)\/km/g,(m,a,b)=>{if(sec(a)>=300)return m;capped=true;return '5:00-'+pace(Math.max(310,sec(b)))+'/km'});
+  const info=steps.split('\n').filter(Boolean).map(l=>{const m=l.match(/^- ([\d.]+)(km|mtr|m) (\d+:\d+)-(\d+:\d+)/);if(!m)return l.replace('x',' powtórzeń:');
+    const v=Math.min(12,3600/((sec(m[3])+sec(m[4]))/2)).toFixed(1).replace('.',',');return `${m[1]} ${{km:'km',mtr:'m',m:'min'}[m[2]]} przy ${v} km/h`}).join(' · ');
+  return {...s,km,steps,why:why+(capped?' Tempo ograniczone do 12 km/h.':''),name:s.name+' (bieżnia)',info:'Nachylenie 0% przez cały trening. '+info};
+}
+function setHealth(st){
+  if(st===health.st)return;
+  health=st==='ok'?{st,until:iso(add(today(),health.st==='sick'?7:3))}:{st};
+  store.set('health',health);msg='Plan dostosowany. Wyślij treningi na Garmina ponownie (zakładka Plan).';render();
+}
+/* połówki biegu: tempo i tętno */
+async function loadSplits(){
+  for(const a of runs().slice(0,8)){
+    if(splits[a.id]||!a.id)continue;
+    try{
+      const r=await fetch(`https://intervals.icu/api/v1/activity/${a.id}/streams.json?types=time,distance,heartrate`,{headers:{Authorization:'Basic '+btoa('API_KEY:'+cfg.key)}});
+      if(!r.ok)continue;
+      const S=Object.fromEntries((await r.json()).map(x=>[x.type,x.data]));
+      const n=S.time?.length;if(!n||!S.distance)continue;
+      const m=Math.floor(n/2),mean=(i,j)=>S.heartrate?avg(S.heartrate.slice(i,j).filter(x=>x>0)):null;
+      const pc=(i,j)=>(S.time[j]-S.time[i])/((S.distance[j]-S.distance[i])/1000);
+      splits[a.id]={p1:pc(0,m),p2:pc(m,n-1),h1:mean(0,m),h2:mean(m,n)};
+    }catch(e){}
+  }
+  store.set('splits',splits);render();
+}
+function review(a){
+  const P=paces(),p=a.moving_time/km(a),ok=[],bad=[],tip=[],h=splits[a.id];
+  const s=plan?.weeks.flatMap(w=>w.s).find(x=>x.date===a.start_date_local.slice(0,10));
+  const hard=s&&['Tempo','Interwały','START'].includes(s.name);
+  const max=+cfg.hrmax||Math.max(0,...runs().map(x=>x.max_heartrate||0)),hr=a.average_heartrate,f=feel[a.id];
+  if(s&&s.km){const r=km(a)/s.km;
+    if(r>1.3)bad.push(`Dużo dalej niż w planie (${km(a).toFixed(1)} zamiast ${s.km} km).`);
+    else if(r<.7)bad.push(`Krócej niż w planie (${km(a).toFixed(1)} z ${s.km} km). Nie odrabiaj tego na siłę.`);
+    else ok.push('Dystans zgodny z planem.')}
+  if(!hard){
+    if(p<P.easy[0]-10){bad.push(`Za szybko jak na spokojny bieg: ${pace(p)}/km.`);tip.push(`Trzymaj ${pr(P.easy)}/km.`)}
+    else ok.push('Tempo spokojne.');
+    if(hr&&max&&hr>max*.8)bad.push(`Wysokie tętno jak na spokojny bieg (średnio ${Math.round(hr)}).`);
+  }else tip.push('Przy mocnym treningu średnie tempo obejmuje rozgrzewkę. Sprawdź odcinki w Garmin Connect.');
+  if(h&&!hard&&a.moving_time>1500){
+    if(h.p2>h.p1*1.05){bad.push(`Druga połowa wolniejsza: ${pace(h.p1)} → ${pace(h.p2)}/km.`);tip.push('Zacznij wolniej, przez pierwsze 10 minut celowo się hamuj.')}
+    else ok.push('Równe tempo do końca.');
+    if(h.h1&&h.h2&&(h.p1*h.h1)*1.07<h.p2*h.h2)bad.push('Tętno wyraźnie „odjechało” w drugiej połowie. Możliwe przyczyny: tempo, ciepło, nawodnienie, zmęczenie lub choroba.');
+  }
+  const cad=a.average_cadence?(a.average_cadence<130?a.average_cadence*2:a.average_cadence):0;
+  if(cad&&cad<158)tip.push(`Kadencja ${Math.round(cad)}: możesz próbować trochę krótszych, częstszych kroków.`);
+  if(f==='hard'&&!hard)tip.push('Spokojny bieg nie powinien być ciężki. Następny zrób wolniej lub krócej.');
+  if(f==='alarm')return {ok:[],bad:['Zgłosiłeś niepokojące objawy.'],tip:['Nie trenuj i skontaktuj się z lekarzem. Jeśli objawy trwają lub wracają, dzwoń pod 112.']};
+  return {ok,bad,tip};
+}
+function reviewCard(a){
+  const r=review(a),p=a.moving_time/km(a),f=feel[a.id];
+  const list=(t,l)=>l.length?`<p><b>${t}</b><br>${l.map(esc).join('<br>')}</p>`:'';
+  const b=(k,l)=>`<button data-feel="${k}" data-id="${esc(a.id)}" class="${f===k?'p':''}">${l}</button>`;
+  return `<div class="card"><b>${esc(a.name)}</b><div class="mut">${fmtDay(a.start_date_local)}</div><div class="row"><span>${km(a).toFixed(2)} km</span><span>${dur(a.moving_time)}</span><span>${pace(p)}/km</span></div>
+  <div class="mut">${a.average_heartrate?'Tętno '+Math.round(a.average_heartrate):''}</div>${list('✅ Dobrze',r.ok)}${list('⚠️ Do poprawy',r.bad)}${list('➡️ Następnym razem',r.tip)}
+  <div class="mut">Jak było?</div><div style="display:flex;gap:6px">${b('easy','Lekko')+b('mid','Średnio')+b('hard','Ciężko')}</div>${b('alarm','Ból w piersi, duszność, kołatanie, zawroty')}
+  <button data-copy="${esc(a.id)}">Kopiuj dla Claude</button>
+  <h2 style="margin-top:14px">Zapytaj trenera</h2>
+  <input data-q="${esc(a.id)}" placeholder="np. Czemu było mi tak ciężko?" value="${esc(drafts[a.id]||'')}"><button class="p" data-ask="${esc(a.id)}">Zapytaj w ChatGPT</button></div>`;
+}
+async function copyRun(id){
+  const a=runs().find(x=>String(x.id)===id),h=splits[a.id],r=review(a);
+  const t=`Oceń jak trener mój bieg z ${a.start_date_local.slice(0,10)}: ${km(a).toFixed(2)} km, czas ${dur(a.moving_time)}, tempo ${pace(a.moving_time/km(a))}/km, średnie tętno ${Math.round(a.average_heartrate||0)||'brak'}, max ${a.max_heartrate||'brak'}${h?`, połówki ${pace(h.p1)} i ${pace(h.p2)}/km`:''}. Odczucia: ${{easy:'lekko',mid:'średnio',hard:'ciężko',alarm:'niepokojące objawy'}[feel[a.id]]||'nie podałem'}. Cel: półmaraton ${cfg.target}. Uwagi aplikacji: ${[...r.ok,...r.bad].join(' ')}`;
+  try{await navigator.clipboard.writeText(t);msg='Skopiowane. Wklej w rozmowie z Claude.'}catch(e){prompt('Skopiuj:',t)}
+  render();scrollTo(0,0);
+}
+async function ask(id){
+  const q=(drafts[id]||'').trim()||'Jak mi poszło i co mam poprawić?';
+  const a=runs().find(x=>String(x.id)===id),r=review(a);
+  const line=x=>`${x.start_date_local.slice(0,10)}: ${km(x).toFixed(1)} km, ${pace(x.moving_time/km(x))}/km, tętno ${Math.round(x.average_heartrate||0)||'?'}`;
+  const next=(plan?.weeks.flatMap(w=>w.s)||[]).filter(inWindow).map(adapt).map(x=>`${x.date}: ${x.name}, ${x.km} km`);
+  const sys=`Jesteś ostrożnym trenerem biegania. Odpowiadaj po polsku, prosto, najwyżej 6 zdań. Nie jesteś lekarzem. Przy bólu w piersi, duszności, kołataniu serca, omdleniu lub zawrotach każ natychmiast przerwać wysiłek i skontaktować się z lekarzem, a przy silnych lub nieustępujących objawach dzwonić pod 112. Nie zmyślaj danych. Bieżnia zawodnika: do 12 km/h, nachylenie 0 lub 3% zmieniane ręcznie.
+Cel: ${cfg.dist} km w ${cfg.target}. Data startu: ${cfg.date||'brak'}. Stan zdrowia: ${{ok:'zdrowy',cold:'przeziębiony',sick:'chory'}[health.st]}. O zawodniku: ${cfg.about||'brak'}.
+Omawiany bieg: ${line(a)}. Odczucia: ${{easy:'lekko',mid:'średnio',hard:'ciężko',alarm:'niepokojące objawy'}[feel[id]]||'nie podano'}. Ocena aplikacji: ${[...r.ok,...r.bad,...r.tip].join(' ')}
+Ostatnie biegi: ${runs().slice(0,8).map(line).join('; ')}. Plan na najbliższe dni: ${next.join('; ')}`;
+  const text=sys+'\n\nMoje pytanie: '+q;
+  const copied=navigator.clipboard?.writeText(text);
+  window.open(/^https:\/\/chatgpt\.com\/(c|g)\//.test(cfg.chaturl)?cfg.chaturl:'https://chatgpt.com/','_blank','noopener');
+  try{await copied;msg='Skopiowane. W ChatGPT przytrzymaj pole wiadomości, wybierz Wklej i wyślij.'}catch(e){prompt('Skopiuj i wklej w ChatGPT:',text)}
+  render();scrollTo(0,0);
+}
+const done=s=>runs().find(a=>a.start_date_local.slice(0,10)===s.date);
+const session=s=>{const a=done(s),v=a?s:adapt(s),w=wx[s.date];
+  const toggle=!a&&!v.off&&s.name!=='START'&&inWindow(s);
+  return `<div class="row"><div style="flex:1"><b>${esc(v.name)}</b> ${a?'✅':''}<div class="mut">${fmtDay(v.date)} · ${esc(v.info)}</div>
+  ${v.why?`<div class="warn">${esc(v.why)}</div>`:''}
+  ${toggle&&w?`<div class="mut">Pogoda ${w.T}°C${w.bad.length?', '+w.bad.join(', '):', w porządku'}</div>`:''}
+  ${toggle?`<button data-place="${s.date}">${indoors(s.date)?'Jednak na zewnątrz':'Zamień na bieżnię'}</button>`:''}</div><div>${(+v.km).toFixed(1)}&nbsp;km</div></div>`};
+
+async function push(){
+  if(demo||!cfg.key){msg='W trybie demo nic nie wysyłam.';return render()}
+  const next=plan.weeks.flatMap(w=>w.s).filter(s=>s.name!=='START'&&inWindow(s)&&!done(s)).map(adapt);
+  if(!next.length){msg='Brak treningów na najbliższe dni.';return render()}
+  if(!confirm('Zaktualizować kalendarz Intervals.icu na najbliższe dni?'))return;
+  try{
+    const on=next.filter(s=>!s.off),off=next.filter(s=>s.off);
+    if(on.length)await api('events/bulk?upsert=true',{method:'POST',body:JSON.stringify(on.map(s=>({category:'WORKOUT',type:'Run',start_date_local:s.date+'T00:00:00',name:s.name,description:s.steps,external_id:'trener-'+s.date})))});
+    if(off.length)await api('events/bulk-delete',{method:'PUT',body:JSON.stringify(off.map(s=>({external_id:'trener-'+s.date})))});
+    msg='Kalendarz zaktualizowany. Zsynchronizuj zegarek i sprawdź.';
+  }catch(e){msg='Nie udało się wysłać: '+e.message}
+  render();
+}
+
+function views(){
+  const R=runs(),all=plan?plan.weeks.flatMap(w=>w.s):[],P=paces();
+  if(tab==='today'){
+    const next=all.find(s=>day(s.date)>=today()&&!done(s)),warn=readiness();
+    const hb=(k,l)=>`<button data-h="${k}" class="${health.st===k?'p':''}">${l}</button>`;
+    const last=R[0]&&day(R[0].start_date_local)>=add(today(),-3)?'<h2>Ostatni trening</h2>'+reviewCard(R[0]):'';
+    return last+`<div class="card"><h2>Jak się czujesz?</h2><div style="display:flex;gap:6px">${hb('ok','Zdrowy')+hb('cold','Przeziębiony')+hb('sick','Chory')}</div><p class="mut">Gorączka, kaszel z klatki, ból w piersi lub duszność to „Chory”, a przy bólu w piersi czy duszności idź pilnie do lekarza.</p></div>`+`<div class="card"><h2>${next&&next.date===iso(today())?'Dzisiaj':'Następny trening'}</h2>${next?session(next):'<p class="mut">Brak planu. Zajrzyj do Ustawień.</p>'}
+    ${warn.length?`<p class="warn">⚠️ ${warn.join(' ')} Zamień mocny trening na spokojny albo odpocznij.</p>`:'<p class="mut">Brak sygnałów przeciążenia w danych.</p>'}
+    <p class="mut">Ból, choroba lub zawroty głowy: nie biegnij, niezależnie od planu.</p></div>
+    <div class="grid"><div class="card"><div class="mut">Ostatnie 7 dni</div><div class="big">${sum(since(7),km).toFixed(1)} km</div></div>
+    <div class="card"><div class="mut">Średnio / tydzień (4 tyg.)</div><div class="big">${(sum(since(28),km)/4).toFixed(1)} km</div></div>
+    <div class="card"><div class="mut">Prognoza na cel</div><div class="big">${dur(riegel(fitness().p5*5,5,cfg.dist))}</div></div>
+    <div class="card"><div class="mut">Cel</div><div class="big">${esc(cfg.target)}</div></div></div>
+    <div class="card" style="margin-top:12px"><h2>Twoje tempa (min/km)</h2><div class="row"><span>Spokojne</span><b>${pr(P.easy)}</b></div><div class="row"><span>Tempo</span><b>${pr(P.tempo)}</b></div><div class="row"><span>Interwały</span><b>${pr(P.int)}</b></div><p class="mut">${fitness().src}</p></div>`;
+  }
+  if(tab==='runs')return R.slice(0,15).map(reviewCard).join('')||'<div class="card">Brak biegów.</div>';
+  if(tab==='stats'){
+    const W=[...Array(10)].map((_,i)=>{const m=add(monday(today()),(i-9)*7);return {m,k:sum(R.filter(a=>{const d=day(a.start_date_local);return d>=m&&d<add(m,7)}),km)}});
+    const top=Math.max(1,...W.map(w=>w.k));
+    const last=data.well.slice().sort((a,b)=>b.id.localeCompare(a.id)),f=k=>last.find(x=>x[k]!=null)?.[k];
+    const tiles=[['Forma długoterminowa (CTL)',f('ctl')],['Zmęczenie (ATL)',f('atl')],['Tętno spoczynkowe',f('restingHR')],['HRV',f('hrv')]];
+    return `<div class="card"><h2>Kilometry tygodniowo</h2><div class="bars">${W.map(w=>`<div>${Math.round(w.k)}<i style="height:${w.k/top*90}px"></i>${w.m.getDate()}.${w.m.getMonth()+1}</div>`).join('')}</div></div>
+    <div class="grid">${tiles.map(t=>`<div class="card"><div class="mut">${t[0]}</div><div class="big">${t[1]!=null?Math.round(t[1]):'–'}</div></div>`).join('')}</div>`;
+  }
+  if(tab==='plan'){
+    if(!plan)return '<div class="card">Brak planu. Zapisz cel w Ustawieniach.</div>';
+    return `<div class="card"><button class="p" id="push">Wyślij najbliższe 7 dni na Garmina</button><button id="remake">Przelicz plan z aktualnych danych</button>${plan.skipped?'<p class="mut">Start jest daleko: to pierwsze 20 tygodni.</p>':''}</div>`+
+    plan.weeks.filter(w=>day(w.mon)>add(today(),-7)).map(w=>`<div class="card"><h2>Tydzień od ${fmtDay(w.mon)}</h2><div class="mut">${w.label} · ${sum(w.s,s=>s.km).toFixed(0)} km</div>${w.s.map(session).join('')}</div>`).join('');
+  }
+  const opt=(v,l,c)=>`<option value="${v}" ${v==c?'selected':''}>${l}</option>`;
+  return `<div class="card"><h2>Połączenie z Garminem</h2><label>Klucz API z Intervals.icu</label><input id="key" type="password" value="${esc(cfg.key)}">
+  <p class="mut">Klucz i dane zostają tylko w tej przeglądarce.</p></div>
+  <div class="card"><h2>Pytania do ChatGPT</h2><label>Link do Twojego czatu (z paska adresu, nie z „Udostępnij”)</label><input id="chaturl" placeholder="https://chatgpt.com/c/…" value="${esc(cfg.chaturl)}"><label>O mnie (co trener ma wiedzieć)</label><input id="about" value="${esc(cfg.about)}"><p class="mut">To pole i dane o biegach trafią do ChatGPT, gdy wkleisz pytanie.</p></div>
+  <div class="card"><h2>Pogoda</h2><label>Miasto</label><input id="city" value="${esc(cfg.city)}"><label>Zwykła godzina treningu (0–23)</label><input id="hour" inputmode="numeric" value="${esc(cfg.hour)}"></div>
+  <div class="card"><h2>Cel</h2><label>Dystans</label><select id="dist">${opt(5,'5 km',cfg.dist)+opt(10,'10 km',cfg.dist)+opt(21.0975,'Półmaraton',cfg.dist)+opt(42.195,'Maraton',cfg.dist)}</select>
+  <label>Data startu (puste = 12 tygodni)</label><input id="date" type="date" value="${esc(cfg.date)}">
+  <label>Czas docelowy (g:mm:ss)</label><input id="target" value="${esc(cfg.target)}">
+  <label>Treningów w tygodniu</label><select id="days">${[3,4,5].map(n=>opt(n,n,cfg.days)).join('')}</select>
+  <label>Dzień długiego biegu</label><select id="long">${['poniedziałek','wtorek','środa','czwartek','piątek','sobota','niedziela'].map((n,i)=>opt(i,n,cfg.long)).join('')}</select>
+  <label>Tętno maksymalne (opcjonalnie)</label><input id="hrmax" inputmode="numeric" value="${esc(cfg.hrmax)}">
+  <label>Sprawdzian 5 km, mm:ss (opcjonalnie)</label><input id="test" value="${esc(cfg.test)}">
+  <button class="p" id="save">Zapisz i ułóż plan</button>${demo?'<button id="exit">Wyjdź z demo</button>':''}</div>`;
+}
+
+function render(){
+  const has=cfg.key||demo||data.acts.length;
+  if(!has&&tab!=='set'){
+    $('#nav').innerHTML='';
+    $('#app').innerHTML=`<h1>Mój trener biegowy</h1><div class="card"><h2>Połącz raz</h2><ol><li>Załóż darmowe konto na <a href="https://intervals.icu" target="_blank" rel="noopener">intervals.icu</a>.</li><li>W Settings połącz Garmin Connect (bezpośrednio, nie przez Stravę).</li><li>W Settings → Developer Settings skopiuj klucz API.</li></ol><button class="p" id="go">Wpisz klucz</button><button id="demo">Zobacz demo</button></div>`;
+    $('#go').onclick=()=>{tab='set';render()};$('#demo').onclick=startDemo;return;
+  }
+  $('#app').innerHTML=`<h1>Mój trener biegowy${demo?' (demo)':''}</h1>${msg?`<div class="card">${esc(msg)}</div>`:''}${views()}`;
+  $('#nav').innerHTML=[['today','Dziś'],['plan','Plan'],['runs','Biegi'],['stats','Postępy'],['set','Ustawienia']].map(t=>`<button data-t="${t[0]}" class="${tab===t[0]?'on':''}">${t[1]}</button>`).join('');
+  document.querySelectorAll('[data-t]').forEach(b=>b.onclick=()=>{tab=b.dataset.t;msg='';render();scrollTo(0,0)});
+  if($('#save'))$('#save').onclick=async()=>{
+    for(const k of ['key','dist','date','target','days','long','hrmax','test','city','hour','about','chaturl'])cfg[k]=$('#'+k).value.trim();
+    cfg.days=+cfg.days;if(demo&&cfg.key){demo=false;data={acts:[],well:[],at:''}}store.set('cfg',cfg);
+    cfg.hour=Math.min(23,Math.max(0,parseInt(cfg.hour)||18));
+    cfg.lat=cfg.lon='';wx={};
+    if(cfg.city){try{const g=(await (await fetch('https://geocoding-api.open-meteo.com/v1/search?count=1&language=pl&name='+encodeURIComponent(cfg.city))).json()).results[0];cfg.lat=g.latitude;cfg.lon=g.longitude;msg=''}catch(e){msg='Nie znalazłem miasta, pogoda wyłączona.'}}
+    store.set('cfg',cfg);weather();
+    tab='today';
+    if(cfg.key&&!demo){plan=null;await sync()}
+    if(!plan||demo){makePlan();render()}
+  };
+  document.querySelectorAll('[data-h]').forEach(b=>b.onclick=()=>setHealth(b.dataset.h));
+  document.querySelectorAll('[data-place]').forEach(b=>b.onclick=()=>{const d=b.dataset.place;place[d]=indoors(d)?'out':'in';store.set('place',place);render()});
+  document.querySelectorAll('[data-feel]').forEach(b=>b.onclick=()=>{feel[b.dataset.id]=b.dataset.feel;store.set('feel',feel);if(b.dataset.feel==='alarm'){health={st:'sick'};store.set('health',health)}render()});
+  document.querySelectorAll('[data-copy]').forEach(b=>b.onclick=()=>copyRun(b.dataset.copy));
+  document.querySelectorAll('[data-q]').forEach(i=>i.oninput=()=>drafts[i.dataset.q]=i.value);
+  document.querySelectorAll('[data-ask]').forEach(b=>b.onclick=()=>ask(b.dataset.ask));
+  if($('#push'))$('#push').onclick=push;
+  if($('#remake'))$('#remake').onclick=()=>{makePlan();msg='Plan przeliczony.';render()};
+  if($('#exit'))$('#exit').onclick=()=>location.reload();
+}
+function startDemo(){
+  demo=true;const acts=[],well=[];
+  for(let i=1;i<60;i+=3){const k=5+(i%4);acts.push({id:'d'+i,type:'Run',name:'Bieg przykładowy',start_date_local:iso(add(today(),-i))+'T18:00:00',distance:k*1000,moving_time:k*(370+i%5*6),average_heartrate:142+i%6*4,max_heartrate:188,average_cadence:83,icu_training_load:k*7})}
+  for(let i=0;i<35;i++)well.push({id:iso(add(today(),-i)),restingHR:52+i%3,hrv:60-i%4,ctl:28,atl:31,sleepSecs:26000});
+  data={acts,well};const real=store.set;store.set=()=>{};makePlan();store.set=real;render();
+}
+/* w demo nic nie zapisujemy */
+const realSet=store.set.bind(store);store.set=(k,v)=>{if(!demo)realSet(k,v)};
+render();sync();weather();
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&tab!=='set'&&Date.now()-new Date(data.at||0)>6e5){sync();weather()}});
+</script>
+</body>
+</html>
